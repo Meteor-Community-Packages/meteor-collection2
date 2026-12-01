@@ -818,4 +818,16 @@ describe('collection2', function () {
     }
   });
 
+  if (Meteor.isServer) {
+    it('upserts with an empty selector _id when the schema does not declare _id', async function () {
+      const collection = new Mongo.Collection(`c2_empty_id_${Date.now()}`);
+      collection.attachSchema(new SimpleSchema({ name: String }));
+
+      for (const emptyId of [undefined, null, '']) {
+        const result = await collection.upsertAsync({ _id: emptyId }, { $set: { name: 'created' } });
+        expect(typeof result.insertedId).toBe('string');
+      }
+      expect(await collection.find().countAsync()).toBe(3);
+    });
+  }
 });

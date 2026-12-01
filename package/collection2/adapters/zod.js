@@ -751,6 +751,9 @@ export const createZodAdapter = (z) => ({
       };
     }
   },
+  // Whether the schema can validate this key, as opposed to allowsKey('_id'),
+  // which is always true so that inserts may carry an _id.
+  definesKey: (schema, key) => !!resolveZodSchemaPath(schema, key),
   cleanSync: args => cleanZodSync(args),
   cleanAsync: args => cleanZodAsync(args),
   validateSync: ({ context, target, options }) => context.validate(target, options),

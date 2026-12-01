@@ -1998,4 +1998,114 @@ describe('Using Zod for validation', () => {
       });
     }
   });
+  if (Meteor.isServer) {
+    let collectionCount = 0;
+    const serverCollection = label =>
+      new Mongo.Collection(`zod_${label}_${Date.now()}_${collectionCount++}`);
+    const rejection = async promise => {
+      try {
+        await promise;
+      } catch (error) {
+        return error;
+      }
+      throw new Error('Expected the write to fail');
+    };
+
+    describe('Zod upserts and the selector _id', () => {
+      const requiredId = () => z.object({ _id: z.string(), name: z.string() });
+
+      [
+        ['undefined', undefined],
+        ['null', null],
+        ['an empty string', '']
+      ].forEach(([label, emptyId]) => {
+        it(`inserts when the selector _id is ${label}`, async function () {
+          const collection = serverCollection('empty_id');
+          collection.attachSchema(requiredId());
+
+          const result = await collection.upsertAsync(
+            { _id: emptyId },
+            { $set: { name: 'created' } }
+          );
+
+          expect(result.numberAffected).toBe(1);
+          expect(typeof result.insertedId).toBe('string');
+          expect(await collection.find().fetchAsync()).toEqual([
+            { _id: result.insertedId, name: 'created' }
+          ]);
+        });
+      });
+
+      it('inserts through updateAsync with upsert when the selector _id is undefined', async function () {
+        const collection = serverCollection('empty_id_update');
+        collection.attachSchema(requiredId());
+
+        await collection.updateAsync(
+          { _id: undefined },
+          { $set: { name: 'created' } },
+          { upsert: true }
+        );
+
+        expect((await collection.find().fetchAsync()).map(doc => doc.name)).toEqual(['created']);
+      });
+
+      it('still validates the modifier when the selector _id is empty', async function () {
+        const collection = serverCollection('empty_id_invalid');
+        collection.attachSchema(requiredId());
+
+        const error = await rejection(
+          collection.upsertAsync({ _id: undefined }, { $set: { name: 123 } })
+        );
+
+        expect(error.name).toBe('ValidationError');
+        expect(error.invalidKeys[0].name).toBe('name');
+        expect(await collection.find().countAsync()).toBe(0);
+      });
+
+      it('ignores the other fields of a selector that Meteor discards', async function () {
+        const collection = serverCollection('empty_id_discarded');
+        collection.attachSchema(
+          z.object({ _id: z.string(), name: z.string(), count: z.number().optional() })
+        );
+
+        const result = await collection.upsertAsync(
+          { _id: null, count: 'not a number' },
+          { $set: { name: 'created' } }
+        );
+
+        expect(await collection.findOneAsync(result.insertedId)).toEqual({
+          _id: result.insertedId,
+          name: 'created'
+        });
+      });
+
+      it('still validates a selector _id that will be inserted', async function () {
+        const collection = serverCollection('wrong_id_type');
+        collection.attachSchema(requiredId());
+
+        const error = await rejection(
+          collection.upsertAsync({ _id: 123 }, { $set: { name: 'created' } })
+        );
+
+        expect(error.name).toBe('ValidationError');
+        expect(error.invalidKeys[0].name).toBe('_id');
+      });
+
+      it('upserts by a known _id when the schema does not declare _id', async function () {
+        const collection = serverCollection('undeclared_id');
+        collection.attachSchema(z.object({ name: z.string() }));
+
+        const inserted = await collection.upsertAsync(
+          { _id: 'known-id' },
+          { $set: { name: 'created' } }
+        );
+        expect(inserted.insertedId).toBe('known-id');
+
+        await collection.upsertAsync({ _id: 'known-id' }, { $set: { name: 'updated' } });
+        expect(await collection.find().fetchAsync()).toEqual([
+          { _id: 'known-id', name: 'updated' }
+        ]);
+      });
+    });
+  }
 });

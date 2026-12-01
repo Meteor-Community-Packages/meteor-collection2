@@ -687,11 +687,23 @@ function* doValidateSteps({
     // don't make it into the upserted document and break validation.
     // This is no doubt prone to errors, but there probably isn't any better way
     // right now.
-    if (Meteor.isServer && isUpsert && isObject(selector)) {
+    //
+    // Meteor itself replaces a selector whose _id is present but falsy with a
+    // newly generated _id (see Mongo.Collection._rewriteSelector), so none of
+    // that selector's fields reach the inserted document and none are validated.
+    const selectorIsDiscarded = isObject(selector) && '_id' in selector && !selector._id;
+    if (Meteor.isServer && isUpsert && isObject(selector) && !selectorIsDiscarded) {
       const set = docToValidate.$set || {};
       docToValidate.$set = mergeSelectorAndSet(selector, set);
 
-      if (!schemaAllowsId) delete docToValidate.$set._id;
+      // allowsKey('_id') is always true for some validators, which is what lets
+      // inserts carry an _id. Here the question is whether the schema can
+      // validate one.
+      const schemaDefinesId =
+        typeof validator.definesKey === 'function'
+          ? validator.definesKey(schema, '_id')
+          : schemaAllowsId;
+      if (!schemaDefinesId) delete docToValidate.$set._id;
     }
     // Set automatic values for validation on the client.
     // On the server, we already updated doc with auto values, but on the client,
