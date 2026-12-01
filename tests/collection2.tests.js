@@ -819,6 +819,51 @@ describe('collection2', function () {
   });
 
   if (Meteor.isServer) {
+    const rejection = async promise => {
+      try {
+        await promise;
+      } catch (error) {
+        return error;
+      }
+      throw new Error('Expected the write to fail');
+    };
+    const seeded = async label => {
+      const collection = new Mongo.Collection(`c2_write_errors_${label}_${Date.now()}`);
+      collection.attachSchema(new SimpleSchema({ name: String }));
+      await collection.insertAsync({ _id: 'a', name: 'first' });
+      return collection;
+    };
+
+    it('rethrows the original error when a bypassed write fails', async function () {
+      const collection = await seeded('bypass');
+
+      const insertError = await rejection(
+        collection.insertAsync({ _id: 'a', name: 'second' }, { bypassCollection2: true })
+      );
+      expect(insertError.name).toBe('MongoServerError');
+      expect(insertError.code).toBe(11000);
+      expect(insertError.message).toMatch(/E11000 duplicate key error/);
+      expect(insertError.invalidKeys).toBe(undefined);
+
+      const updateError = await rejection(
+        collection.updateAsync('a', { $inc: { name: 1 } }, { bypassCollection2: true })
+      );
+      expect(updateError.name).toBe('MongoServerError');
+      expect(updateError.message).toMatch(/\$inc/);
+    });
+
+    it('keeps reporting a failed validated write as a validation error with its cause', async function () {
+      const collection = await seeded('validated');
+
+      const error = await rejection(collection.insertAsync({ _id: 'a', name: 'second' }));
+
+      expect(error.name).toBe('ValidationError');
+      expect(error.code).toBe(11000);
+      expect(error.message).toMatch(/^Failed validation E11000 duplicate key error/);
+      expect(error.cause.name).toBe('MongoServerError');
+      expect(Object.keys(error)).not.toContain('cause');
+    });
+
     it('upserts with an empty selector _id when the schema does not declare _id', async function () {
       const collection = new Mongo.Collection(`c2_empty_id_${Date.now()}`);
       collection.attachSchema(new SimpleSchema({ name: String }));

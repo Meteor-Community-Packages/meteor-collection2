@@ -34,6 +34,19 @@ const meteorMajor = Number.parseInt(meteorVersion[0], 10);
 const meteorMinor = Number.parseInt(meteorVersion[1].split('-')[0], 10);
 const noAsyncAllow = meteorMajor > 3 || (meteorMajor === 3 && meteorMinor >= 1);
 
+// The error a failed write is reported with is rebuilt from the validation
+// context, so keep the error that was actually thrown reachable.
+const withCause = (error, cause) => {
+  try {
+    Object.defineProperty(error, 'cause', {
+      value: cause,
+      configurable: true,
+      writable: true
+    });
+  } catch (e) {}
+  return error;
+};
+
 const C2 = {};
 C2._validators = {};
 C2._validatorProperty = '__collection2Validator';
@@ -439,13 +452,18 @@ async function getArgumentsAndValidationContext(methodName, args) {
           _super.isCalledFromAsync = true;
           return Promise.resolve(_super.apply(this, args));
         } catch (err) {
-          if (this._c2) {
+          // Without a validator nothing was validated (bypassCollection2), so
+          // there is no validation context to rebuild the error from.
+          if (this._c2 && validator) {
             const addValidationErrorsPropName =
               typeof validationContext.addValidationErrors === 'function'
                 ? 'addValidationErrors'
                 : 'addInvalidKeys';
             parsingServerError([err], validationContext, addValidationErrorsPropName, validator);
-            error = getErrorObject(validationContext, err.message, err.code, validator);
+            error = withCause(
+              getErrorObject(validationContext, err.message, err.code, validator),
+              err
+            );
             return Promise.reject(error);
           }
 
@@ -469,17 +487,17 @@ async function getArgumentsAndValidationContext(methodName, args) {
        try {
          return await _super.apply(this, validatedArgs);
        } catch (err) {
-        if (this._c2) {
-         const addValidationErrorsPropName =
-           typeof validationContext.addValidationErrors === 'function'
-             ? 'addValidationErrors'
-             : 'addInvalidKeys';
-         parsingServerError([err], validationContext, addValidationErrorsPropName, validator);
-         throw getErrorObject(validationContext, err.message, err.code, validator);
-        } else {
-          // do not change error if collection isn't being validated by collection2
-         throw err;
-        }
+        // Without a validator nothing was validated: either the collection has no
+        // schema or the write used bypassCollection2. There is no validation
+        // context to rebuild the error from, so do not change it.
+        if (!this._c2 || !validator) throw err;
+
+        const addValidationErrorsPropName =
+          typeof validationContext.addValidationErrors === 'function'
+            ? 'addValidationErrors'
+            : 'addInvalidKeys';
+        parsingServerError([err], validationContext, addValidationErrorsPropName, validator);
+        throw withCause(getErrorObject(validationContext, err.message, err.code, validator), err);
        }
     };
    }

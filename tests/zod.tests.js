@@ -2107,5 +2107,55 @@ describe('Using Zod for validation', () => {
         ]);
       });
     });
+
+    describe('Zod write errors', () => {
+      const seeded = async label => {
+        const collection = serverCollection(label);
+        collection.attachSchema(z.object({ _id: z.string(), name: z.string() }));
+        await collection.insertAsync({ _id: 'a', name: 'first' });
+        return collection;
+      };
+
+      it('rethrows the original error of a bypassed insert', async function () {
+        const collection = await seeded('bypass_insert');
+
+        const error = await rejection(
+          collection.insertAsync({ _id: 'a', name: 'second' }, { bypassCollection2: true })
+        );
+
+        expect(error.name).toBe('MongoServerError');
+        expect(error.code).toBe(11000);
+        expect(error.message).toMatch(/E11000 duplicate key error/);
+        expect(error.invalidKeys).toBe(undefined);
+      });
+
+      it('rethrows the original error of a bypassed update', async function () {
+        const collection = await seeded('bypass_update');
+
+        const mongoError = await rejection(
+          collection.updateAsync('a', { $inc: { name: 1 } }, { bypassCollection2: true })
+        );
+        expect(mongoError.name).toBe('MongoServerError');
+        expect(mongoError.message).toMatch(/\$inc/);
+
+        const meteorError = await rejection(
+          collection.updateAsync([], { $set: { name: 'x' } }, { bypassCollection2: true })
+        );
+        expect(meteorError.message).toBe("Mongo selector can't be an array.");
+      });
+
+      it('keeps the message and code when a validated write fails in Mongo', async function () {
+        const collection = await seeded('validated_insert');
+
+        const error = await rejection(collection.insertAsync({ _id: 'a', name: 'second' }));
+
+        expect(error.name).toBe('ValidationError');
+        expect(error.code).toBe(11000);
+        expect(error.message).toMatch(/^Failed validation E11000 duplicate key error/);
+        expect(error.invalidKeys).toEqual([]);
+        expect(error.cause.name).toBe('MongoServerError');
+        expect(error.cause.code).toBe(11000);
+      });
+    });
   }
 });

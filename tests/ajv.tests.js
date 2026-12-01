@@ -41,4 +41,38 @@ describe('using ajv', () => {
 
     await callMongoMethod(prototypelessTest, 'insert', [prototypelessObject]);
   });
+
+  if (Meteor.isServer) {
+    it('rethrows the original error when a bypassed write fails', async function () {
+      const collection = new Mongo.Collection(`ajv_write_errors_${Date.now()}`);
+      collection.attachSchema({
+        type: "object",
+        properties: { _id: { type: "string" }, foo: { type: "string" } },
+        required: ["foo"],
+        additionalProperties: false,
+      });
+      await collection.insertAsync({ _id: 'a', foo: 'first' });
+
+      let error;
+      try {
+        await collection.insertAsync({ _id: 'a', foo: 'second' }, { bypassCollection2: true });
+      } catch (e) {
+        error = e;
+      }
+
+      expect(error.name).toBe('MongoServerError');
+      expect(error.code).toBe(11000);
+
+      let validatedError;
+      try {
+        await collection.insertAsync({ _id: 'a', foo: 'second' });
+      } catch (e) {
+        validatedError = e;
+      }
+
+      expect(validatedError.name).toBe('ValidationError');
+      expect(validatedError.code).toBe(11000);
+      expect(validatedError.message).toMatch(/^Failed validation E11000 duplicate key error/);
+    });
+  }
 })

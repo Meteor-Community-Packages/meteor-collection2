@@ -126,7 +126,18 @@ export const createAjvAdapter = () => ({
     const invalidKeys = context.validationErrors();
 
     if (!invalidKeys || invalidKeys.length === 0) {
-      return new Error('Unknown validation error');
+      // Not a schema failure, for example an error from the write itself: keep
+      // its message and code, as the SimpleSchema adapter does.
+      const message = `Failed validation ${appendToMessage}`.trim();
+      const error = new Error(message);
+      error.invalidKeys = invalidKeys || [];
+      error.validationContext = context;
+      error.code = code;
+      error.name = 'ValidationError';
+      if (Meteor.isServer) {
+        error.sanitizedError = new Meteor.Error(400, message, EJSON.stringify(error.invalidKeys));
+      }
+      return error;
     }
 
     const firstErrorKey = invalidKeys[0].name;
