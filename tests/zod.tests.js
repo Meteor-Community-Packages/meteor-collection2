@@ -455,6 +455,131 @@ describe('Using Zod for validation', () => {
       expect({}.polluted).toBe(undefined);
     });
 
+    it('picks up autoValues registered after the first write', async function () {
+      const stamp = z.string().optional();
+      const nestedStamp = z.string().optional();
+      const itemStamp = z.string().optional();
+      const collection = new Mongo.Collection(null);
+      collection.attachSchema(
+        z.object({
+          name: z.string(),
+          stamp,
+          nested: z.object({ stamp: nestedStamp }).optional(),
+          items: z.array(z.object({ label: z.string(), stamp: itemStamp })).optional()
+        })
+      );
+      const doc = () => ({ name: 'doc', nested: {}, items: [{ label: 'one' }] });
+
+      const before = await collection.findOneAsync(await collection.insertAsync(doc()));
+      expect(before.stamp).toBe(undefined);
+      expect(before.nested).toEqual({});
+      expect(before.items).toEqual([{ label: 'one' }]);
+
+      autoValue(stamp, () => 'top');
+      autoValue(nestedStamp, () => 'nested');
+      autoValue(itemStamp, () => 'item');
+
+      const after = await collection.findOneAsync(await collection.insertAsync(doc()));
+      expect(after.stamp).toBe('top');
+      expect(after.nested).toEqual({ stamp: 'nested' });
+      expect(after.items).toEqual([{ label: 'one', stamp: 'item' }]);
+
+      await collection.updateAsync(before._id, { $set: { items: [{ label: 'two' }] } });
+      const updated = await collection.findOneAsync(before._id);
+      expect(updated.stamp).toBe('top');
+      expect(updated.items).toEqual([{ label: 'two', stamp: 'item' }]);
+    });
+
+    it('applies defaults in recursive schemas', async function () {
+      const node = z.object({
+        label: z.string(),
+        kind: z.string().default('leaf'),
+        children: z.array(z.lazy(() => node)).optional()
+      });
+      const collection = new Mongo.Collection(null);
+      collection.attachSchema(z.object({ root: node }));
+
+      const id = await collection.insertAsync({
+        root: { label: 'a', children: [{ label: 'b', children: [{ label: 'c' }] }] }
+      });
+
+      expect((await collection.findOneAsync(id)).root).toEqual({
+        label: 'a',
+        kind: 'leaf',
+        children: [{ label: 'b', kind: 'leaf', children: [{ label: 'c', kind: 'leaf' }] }]
+      });
+    });
+
+    it('leaves documents alone in recursive schemas without defaults', async function () {
+      const node = z.object({
+        label: z.string(),
+        children: z.array(z.lazy(() => node)).optional()
+      });
+      const collection = new Mongo.Collection(null);
+      collection.attachSchema(z.object({ root: node }));
+      const root = { label: 'a', children: [{ label: 'b', children: [{ label: 'c' }] }] };
+
+      const id = await collection.insertAsync({ root });
+      expect((await collection.findOneAsync(id)).root).toEqual(root);
+
+      await collection.updateAsync(id, { $set: { 'root.children': [{ label: 'd' }] } });
+      expect((await collection.findOneAsync(id)).root).toEqual({
+        label: 'a',
+        children: [{ label: 'd' }]
+      });
+    });
+
+    it('fills nested defaults next to values that are already set', async function () {
+      const collection = new Mongo.Collection(null);
+      collection.attachSchema(
+        z.object({
+          name: z.string(),
+          status: z.string().default('new'),
+          details: z.object({ enabled: z.boolean().default(true), note: z.string().optional() })
+        })
+      );
+      const details = { note: 'kept' };
+      const doc = { name: 'doc', details };
+
+      const id = await collection.insertAsync(doc);
+
+      expect(doc.details).toBe(details);
+      expect(await collection.findOneAsync(id)).toEqual({
+        _id: id,
+        name: 'doc',
+        status: 'new',
+        details: { enabled: true, note: 'kept' }
+      });
+    });
+
+    it('validates set values with special keys without touching prototypes', async function () {
+      const collection = new Mongo.Collection(null);
+      collection.attachSchema(
+        z.object({
+          name: z.string().optional(),
+          item: z.looseObject({ name: z.string() }).optional(),
+          list: z.array(z.looseObject({ name: z.string() })).optional()
+        })
+      );
+      const id = await collection.insertAsync({ name: 'doc' });
+      const special = () =>
+        JSON.parse('{"name":"safe","__proto__":{"polluted":true},"constructor":"plain"}');
+      const list = [special()];
+      Object.defineProperty(list, '__proto__', {
+        value: { polluted: true },
+        enumerable: true
+      });
+
+      await collection.updateAsync(id, { $set: { item: special(), list } });
+
+      expect({}.polluted).toBe(undefined);
+      expect([].polluted).toBe(undefined);
+      const stored = await collection.findOneAsync(id);
+      expect(stored.item.name).toBe('safe');
+      expect(stored.item.constructor).toBe('plain');
+      expect(stored.list[0].name).toBe('safe');
+    });
+
     it('rejects Zod 3 schemas explicitly', function () {
       const zod3LikeSchema = {
         _def: { typeName: 'ZodObject' },

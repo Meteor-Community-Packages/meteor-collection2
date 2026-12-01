@@ -34,6 +34,19 @@ const meteorMajor = Number.parseInt(meteorVersion[0], 10);
 const meteorMinor = Number.parseInt(meteorVersion[1].split('-')[0], 10);
 const noAsyncAllow = meteorMajor > 3 || (meteorMajor === 3 && meteorMinor >= 1);
 
+// Meteor.userId only exists when accounts-base is installed. Calling it anyway and
+// catching the TypeError on every write is measurably slow, so check for it first.
+// With accounts-base it still throws outside of a method or publication.
+const getUserId = () => {
+  if (typeof Meteor.userId !== 'function') return null;
+  try {
+    // https://github.com/aldeed/meteor-collection2/issues/175
+    return Meteor.userId();
+  } catch (err) {
+    return null;
+  }
+};
+
 // The error a failed write is reported with is rebuilt from the validation
 // context, so keep the error that was actually thrown reachable.
 const withCause = (error, cause) => {
@@ -378,11 +391,7 @@ async function getArgumentsAndValidationContext(methodName, args) {
     let validator;
     let validatedArgs = args;
     if (this._c2 && options.bypassCollection2 !== true) {
-       let userId = null;
-       try {
-          // https://github.com/aldeed/meteor-collection2/issues/175
-         userId = Meteor.userId();
-       } catch (err) {}
+       const userId = getUserId();
 
        [validatedArgs, validationContext, validator] = await doValidateAsync({
          collection: this,
@@ -421,11 +430,7 @@ async function getArgumentsAndValidationContext(methodName, args) {
       let validator;
       let error;
       if (this._c2 && options.bypassCollection2 !== true) {
-        let userId = null;
-        try {
-          // https://github.com/aldeed/meteor-collection2/issues/175
-          userId = Meteor.userId();
-        } catch (err) {}
+        const userId = getUserId();
 
         [args, validationContext, validator] = doValidateSync({
           collection: this,

@@ -2,7 +2,7 @@ import { Meteor } from 'meteor/meteor';
 import { EJSON } from 'meteor/ejson';
 import { isInsertType, isUpsertType } from '../lib';
 import { isZod4Schema } from '../schemaDetectors';
-import { getZodAutoValue } from '../zodAutoValue';
+import { getZodAutoValue, getZodAutoValueRegistrations } from '../zodAutoValue';
 
 /**
  * Formats Zod validation errors into a consistent structure
@@ -76,6 +76,8 @@ const deletePath = (obj, path) => {
   else delete target[key];
 };
 
+const isArrayIndex = key => key === String(key >>> 0);
+
 const cloneDefault = value => EJSON.clone(value);
 
 const sanitizeZodValue = (schema, value, seen = new WeakMap()) => {
@@ -95,13 +97,17 @@ const sanitizeZodValue = (schema, value, seen = new WeakMap()) => {
 
   for (const key of Object.keys(value)) {
     const childSchema = isArray ? element : getOwnDataValue(shape, key) || catchall;
-    setOwn(copy, key, sanitizeZodValue(childSchema, getOwnDataValue(value, key), seen));
+    const child = sanitizeZodValue(childSchema, getOwnDataValue(value, key), seen);
+    // Plain assignment cannot reach a prototype setter on a prototype-less object
+    // or for an array index, and is much cheaper than defining each property.
+    if (!isArray || isArrayIndex(key)) copy[key] = child;
+    else setOwn(copy, key, child);
   }
   return copy;
 };
 
 const applyZodDefaults = (schema, value) => {
-  if (!schema) return value;
+  if (!schema || !schemaHasDefault(schema)) return value;
   const def = getZodDef(schema);
 
   if (isZodType(schema, 'default')) {
@@ -135,8 +141,9 @@ const applyZodDefaults = (schema, value) => {
   if (isZodType(schema, 'object') && value && typeof value === 'object' && !Array.isArray(value)) {
     const shape = getZodShape(schema) || {};
     for (const [key, childSchema] of Object.entries(shape)) {
-      const childValue = applyZodDefaults(childSchema, getOwnDataValue(value, key));
-      if (childValue !== undefined) setOwn(value, key, childValue);
+      const current = getOwnDataValue(value, key);
+      const childValue = applyZodDefaults(childSchema, current);
+      if (childValue !== undefined && childValue !== current) setOwn(value, key, childValue);
     }
   } else if (isZodType(schema, 'array') && Array.isArray(value)) {
     const element = getZodArrayElement(schema);
@@ -297,7 +304,7 @@ const collectZodAutoValues = ({
   queuedPaths = new Set(),
   skipCurrentAutoValue = false
 }) => {
-  if (!schema) return entries;
+  if (!schema || !schemaHasAutoValue(schema)) return entries;
   const fn = skipCurrentAutoValue ? undefined : getAutoValueThroughWrappers(schema);
   let addedEntry = false;
   if (fn && path && !queuedPaths.has(path)) {
@@ -614,7 +621,7 @@ const prepareZodClean = (args) => {
 
 const cleanZodSync = args => {
   const state = prepareZodClean(args);
-  if (state.options.getAutoValues === false) return state.target;
+  if (state.options.getAutoValues === false || !getZodAutoValueRegistrations()) return state.target;
 
   const queuedPaths = new Set();
   const removedPaths = new Set();
@@ -652,7 +659,7 @@ const cleanZodSync = args => {
 
 const cleanZodAsync = async args => {
   const state = prepareZodClean(args);
-  if (state.options.getAutoValues === false) return state.target;
+  if (state.options.getAutoValues === false || !getZodAutoValueRegistrations()) return state.target;
 
   const queuedPaths = new Set();
   const removedPaths = new Set();
@@ -1317,10 +1324,89 @@ const getZodType = (schema) => {
   return typeof def.type === 'string' ? def.type : def.typeName;
 };
 
+// Collection2 only accepts Zod 4, whose definitions always carry the lowercase
+// type name. This runs for every field of every write, so keep it allocation-free.
 const isZodType = (schema, ...types) => {
   const type = getZodType(schema);
-  return types.some((t) => type === t || type === `Zod${t[0].toUpperCase()}${t.slice(1)}`);
+  for (let i = 0; i < types.length; i++) {
+    if (type === types[i]) return true;
+  }
+  return false;
 };
+
+/**
+ * Answers "does anything under this schema satisfy `visit`?" once per schema.
+ * `visit(schema, descend)` returns true for a match and calls `descend(child)`
+ * for each schema it would walk into.
+ *
+ * Schemas can be recursive (z.lazy). A schema met again while it is still being
+ * examined contributes nothing new, but a negative answer reached that way is
+ * only certain for the schema the search started from, so only that one and
+ * answers that never touched a cycle are remembered.
+ */
+const createSchemaSearch = (visit, getVersion = () => 0) => {
+  const cache = new WeakMap();
+
+  const search = (schema, state) => {
+    if (!schema || typeof schema !== 'object') return false;
+    const version = getVersion();
+    const cached = cache.get(schema);
+    if (cached && cached.version === version) return cached.found;
+
+    const isStart = !state;
+    state = state || { inProgress: new Set(), hitCycle: false };
+    if (state.inProgress.has(schema)) {
+      state.hitCycle = true;
+      return false;
+    }
+
+    state.inProgress.add(schema);
+    const found = visit(schema, child => search(child, state));
+    state.inProgress.delete(schema);
+
+    if (found || isStart || !state.hitCycle) cache.set(schema, { version, found });
+    return found;
+  };
+
+  return schema => search(schema);
+};
+
+// Mirrors how collectZodAutoValues walks a schema: the schema itself through its
+// wrappers, then object fields and array elements.
+const schemaHasAutoValue = createSchemaSearch((schema, descend) => {
+  if (getAutoValueThroughWrappers(schema)) return true;
+  const unwrapped = unwrapZodSchema(schema);
+  if (isZodType(unwrapped, 'object')) {
+    return Object.values(getZodShape(unwrapped) || {}).some(descend);
+  }
+  if (isZodType(unwrapped, 'array')) return descend(getZodArrayElement(unwrapped));
+  return false;
+}, getZodAutoValueRegistrations);
+
+// Mirrors how applyZodDefaults walks a schema.
+const schemaHasDefault = createSchemaSearch((schema, descend) => {
+  const def = getZodDef(schema);
+  if (isZodType(schema, 'default')) return true;
+  if (
+    isZodType(
+      schema,
+      'optional',
+      'nullable',
+      'nonoptional',
+      'prefault',
+      'catch',
+      'readonly',
+      'branded'
+    )
+  ) {
+    return descend(def.innerType || def.type);
+  }
+  if (isZodType(schema, 'pipe', 'pipeline')) return descend(def.in);
+  if (isZodType(schema, 'lazy')) return descend(def.getter?.());
+  if (isZodType(schema, 'object')) return Object.values(getZodShape(schema) || {}).some(descend);
+  if (isZodType(schema, 'array')) return descend(getZodArrayElement(schema));
+  return false;
+});
 
 const getZodShape = (schema) => {
   const shape = getZodDef(schema).shape;
