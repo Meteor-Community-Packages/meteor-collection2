@@ -1,5 +1,4 @@
 import { Mongo } from 'meteor/mongo'
-import SimpleSchema from 'meteor/aldeed:simple-schema'
 
 declare module 'meteor/aldeed:collection2' {
   interface AutoValueContext {
@@ -45,18 +44,23 @@ declare module 'meteor/aldeed:collection2' {
   export default Collection2
 }
 
+interface Collection2Schema {
+  validate(obj: unknown, options?: object): void
+  clean?(obj: unknown, options?: object): unknown
+}
+
 interface Collection2Options {
   transform?: boolean
   replace?: boolean
-  selector?: SimpleSchema | object
+  selector?: Collection2Schema | object
 }
 
 declare module 'meteor/mongo' {
   export namespace Mongo {
     interface Collection<T> {
-      attachSchema(schema: SimpleSchema | object, options?: Collection2Options): void
-      c2Schema(doc?: object, options?: object, query?: object): SimpleSchema | object | null
-      simpleSchema(doc?: object, options?: object, query?: object): SimpleSchema | object | null
+      attachSchema(schema: Collection2Schema | object, options?: Collection2Options): void
+      c2Schema(doc?: object, options?: object, query?: object): Collection2Schema | object | null
+      simpleSchema(doc?: object, options?: object, query?: object): Collection2Schema | object | null
     }
   }
 }
