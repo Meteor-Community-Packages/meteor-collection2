@@ -10,7 +10,7 @@
 
 A Meteor package that allows you to attach a schema to a Mongo.Collection. Automatically validates against that schema when inserting and updating from client or server code.
 
-This package can validate with [aldeed:simple-schema](https://github.com/Meteor-Community-Packages/meteor-simple-schema), [Zod](https://zod.dev/), or [AJV-style JSON schemas](https://ajv.js.org/json-schema.html). Collection2 5 requires Meteor 3.1.2+, SimpleSchema 3, and Zod 4.
+This package can validate with [aldeed:simple-schema](https://github.com/Meteor-Community-Packages/meteor-simple-schema), [Zod](https://zod.dev/), or [AJV-style JSON schemas](https://ajv.js.org/json-schema.html). Collection2 6 requires Meteor 3.6 or later and supports SimpleSchema 3 and Zod 4.
 
 ## TOC
 
@@ -18,7 +18,7 @@ This package can validate with [aldeed:simple-schema](https://github.com/Meteor-
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
 
 - [Installation](#installation)
-  - [5.x](#5x)
+  - [6.x](#6x)
   - [4.2+](#42)
   - [4.0 and 4.1](#40-and-41)
   - [3.x](#3x)
@@ -64,11 +64,11 @@ This package can validate with [aldeed:simple-schema](https://github.com/Meteor-
 
 In your Meteor app directory, enter:
 
-### 5.x
+### 6.x
 
-Collection2 5 requires Meteor 3.1.2+. It only supports async Mongo mutation methods: `insert`, `update`, and `upsert` 
-throw, so use `insertAsync`, `updateAsync`, and `upsertAsync` 
-with SimpleSchema 3 because cleaning and validation may be asynchronous.
+Version 6 requires Meteor 3.6 or later. Apps on Meteor 3.1.2 through 3.5 can stay on Collection2 5. For TypeScript, [configure native declarations](https://docs.meteor.com/cli/using-core-types) and run `meteor types` in your app after installing or updating the package.
+
+Use `insertAsync`, `updateAsync`, and `upsertAsync` with SimpleSchema 3 because cleaning and validation may be asynchronous. The synchronous methods throw.
 
 ```bash
 meteor add aldeed:collection2 aldeed:simple-schema@3
